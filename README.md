@@ -1,6 +1,11 @@
 # HorizonClockIn
 
-玩家进服自动打卡的 1.7.10 Bukkit 插件。玩家功能只有一件事：进服时在聊天栏收到一张只有自己看得到的打卡卡片；可选开启群组服模式，让多个后端通过 MySQL 共享今日人数、名次、连续与累计打卡天数。
+专为 **GTNH（GregTech: New Horizons）1.7.10 服务端** 设计的进服自动打卡插件。玩家功能只有一件事：进服时在聊天栏收到一张只有自己看得到的打卡卡片；可选开启群组服模式，让多个后端通过 MySQL 共享今日人数、名次、连续与累计打卡天数。
+
+## 适用环境
+
+- GTNH 1.7.10 服务端（Bukkit 插件加载环境）。
+- 单服直接安装即可；群组服可经 BungeeCord 等代理连接多个 GTNH 后端，并在配置中开启 `group.enabled`。
 
 ## 功能
 
@@ -12,6 +17,12 @@
 - 日界线按配置时区（默认 `Asia/Shanghai`）每天 00:00 换日。只在进服时触发，在线跨过零点不会自动打卡。
 - 单服模式数据保存在 `plugins/HorizonClockIn/data.yml`。
 - 群组模式以 MySQL 为唯一数据源，按 `group-id` 汇总统计；数据库不可用时发送「打卡服务暂不可用，本次未计入」提示，不退回本地计数、不显示虚假成功。
+
+## 安装
+
+1. 将构建产物或 Release 中的 `HorizonClockIn-1.0.0.jar` 放入 GTNH 服务端的 `plugins/` 目录。
+2. 重启服务端，首次启动会生成 `plugins/HorizonClockIn/config.yml`。
+3. 默认单服模式无需额外配置；需要群组共享统计时，按下方「群组服模式」填写 `group` 与 MySQL 配置。
 
 ## 命令与权限
 
@@ -76,7 +87,7 @@ mvn -B -DskipTests package
 # 产物：target/HorizonClockIn-1.0.0.jar（已内置 MySQL Connector/J 8.0.33）
 ```
 
-- 编译期使用 `libs/bukkit-api-1.7.10.jar` 提供的 1.7.10 Bukkit 接口，该依赖不打进产物。
+- 插件按 GTNH 1.7.10 服务端使用的 Bukkit 接口编译，编译期依赖 `libs/bukkit-api-1.7.10.jar`，不打进产物。
 - 单元测试：`mvn -B test`，覆盖连续/累计规则、本地持久化与清理、默认卡片与占位符渲染。
 - MySQL 集成测试默认跳过；通过环境变量提供测试数据库连接参数并启用后，可运行 `mvn -B test -Dtest=GroupServiceTest`。测试使用独立临时库并在结束后删除，账号需要建库权限。
 - 数据库密码只放在本地配置或环境变量中，不写入仓库。
