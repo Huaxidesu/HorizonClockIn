@@ -1,0 +1,281 @@
+package dev.dsmnh.horizon.clockin;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.time.ZonedDateTime;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
+import org.bukkit.command.PluginCommand;
+import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
+import org.bukkit.plugin.java.JavaPlugin;
+
+/**
+ * HorizonClockIn 主类：进服自动打卡，支持单服本地存储与群组 MySQL 共享统计。
+ */
+public final class HorizonClockInPlugin extends JavaPlugin {
+    private volatile ClockSettings settings;
+    private volatile CheckInStore store;
+    private volatile GroupService groupService;
+    private ExecutorService joinExecutor;
+
+    @Override
+    public void onEnable() {
+        loadSettings();
+        if (settings.groupEnabled) {
+            groupService = new GroupService(settings, getLogger());
+            store = groupService;
+            getServer().getScheduler().runTaskTimerAsynchronously(this, new Runnable() {
+                @Override
+                public void run() {
+                    GroupService group = groupService;
+                    if (group != null) {
+                        group.tick();
+                    }
+                }
+            }, 1L, 100L);
+        } else {
+            store = new LocalStore(new File(getDataFolder(), "data.yml"), settings.historyDays, getLogger());
+        }
+        joinExecutor = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "HorizonClockIn-Join");
+            thread.setDaemon(true);
+            return thread;
+        });
+        getServer().getPluginManager().registerEvents(new JoinListener(this), this);
+        PluginCommand command = getCommand("horizonclockin");
+        if (command != null) {
+            command.setExecutor(new AdminCommand(this));
+        }
+        getLogger().info("HorizonClockIn " + getDescription().getVersion() + " 已启用："
+                + (settings.groupEnabled ? "群组模式（异步连接 MySQL）" : "单服模式（本地 data.yml）")
+                + "，时区 " + settings.timezone);
+    }
+
+    @Override
+    public void onDisable() {
+        getServer().getScheduler().cancelTasks(this);
+        if (joinExecutor != null) {
+            joinExecutor.shutdown();
+            try {
+                if (!joinExecutor.awaitTermination(2, TimeUnit.SECONDS)) {
+                    getLogger().warning("等待打卡任务结束超时，未完成的进服打卡将被丢弃");
+                }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        CheckInStore current = store;
+        if (current != null) {
+            try {
+                current.close();
+            } catch (Throwable t) {
+                getLogger().log(Level.WARNING, "关闭打卡存储时出错", t);
+            }
+        }
+    }
+
+    public ClockSettings getClockSettings() {
+        return settings;
+    }
+
+    public CheckInStore getStore() {
+        return store;
+    }
+
+    public GroupService getGroupService() {
+        return groupService;
+    }
+
+    /**
+     * 只重新读取配置与文案；已有统计和群组连接保持不变。
+     */
+    public void reloadClockSettings() {
+        loadSettings();
+    }
+
+    /**
+     * 玩家进服入口：本地模式在主线程完成，群组模式在单线程执行器中完成数据库事务，
+     * 再把卡片发回主线程；数据库异常时只发送暂不可用提示，不计入打卡。
+     */
+    public void handleJoin(final UUID uuid, final String playerName, final Player player) {
+        final ClockSettings current = settings;
+        if (!current.groupEnabled) {
+            try {
+                CheckInResult result = store.checkIn(uuid, playerName, current.today());
+                deliver(player, current, result);
+            } catch (Throwable t) {
+                logJoinFailure(playerName, t);
+                sendUnavailable(player, current);
+            }
+            return;
+        }
+        final ExecutorService executor = joinExecutor;
+        if (executor == null) {
+            return;
+        }
+        try {
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    CheckInResult result = null;
+                    boolean failed = false;
+                    try {
+                        CheckInResult computed = store.checkIn(uuid, playerName, current.today());
+                        result = computed;
+                    } catch (Throwable t) {
+                        failed = true;
+                        logJoinFailure(playerName, t);
+                    }
+                    final CheckInResult finalResult = result;
+                    final boolean finalFailed = failed;
+                    getServer().getScheduler().scheduleSyncDelayedTask(HorizonClockInPlugin.this, new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!player.isOnline()) {
+                                return;
+                            }
+                            if (finalFailed) {
+                                sendUnavailable(player, current);
+                            } else {
+                                deliver(player, current, finalResult);
+                            }
+                        }
+                    });
+                }
+            });
+        } catch (RejectedExecutionException ex) {
+            getLogger().warning("插件正在停用，已忽略玩家 " + playerName + " 的进服打卡");
+        }
+    }
+
+    private void deliver(Player player, ClockSettings current, CheckInResult result) {
+        ZonedDateTime now = ZonedDateTime.now(current.zone);
+        String time = now.format(current.timeFormatter);
+        String date = now.format(current.dateFormatter);
+        List<String> template = result.firstToday ? current.firstJoinCard : current.alreadyCheckedCard;
+        for (String line : Text.renderCard(template, player.getName(), result, time, date)) {
+            player.sendMessage(line);
+        }
+    }
+
+    private void sendUnavailable(Player player, ClockSettings current) {
+        String message = current.unavailableMessage;
+        if (message != null && !message.isEmpty()) {
+            player.sendMessage(Text.colorize(message));
+        }
+    }
+
+    private void logJoinFailure(String playerName, Throwable t) {
+        if (t instanceof java.sql.SQLException) {
+            getLogger().warning("玩家 " + playerName + " 打卡失败（群组数据库不可用，本次未计入）: " + t.getMessage());
+        } else {
+            getLogger().log(Level.SEVERE, "玩家 " + playerName + " 打卡失败（本次未计入）", t);
+        }
+    }
+
+    /**
+     * 读取插件数据目录的 config.yml。
+     *
+     * <p>不使用 saveDefaultConfig()：服务端的插件类加载器可能在父加载器里优先找到
+     * 其它插件的 config.yml。这里直接从本插件 jar 读取默认配置并写出。</p>
+     */
+    private void loadSettings() {
+        File folder = getDataFolder();
+        if (!folder.exists() && !folder.mkdirs()) {
+            getLogger().severe("无法创建插件数据目录: " + folder);
+        }
+        File file = new File(folder, "config.yml");
+        FileConfiguration defaults = null;
+        try {
+            defaults = readBundledConfig();
+        } catch (Throwable t) {
+            getLogger().warning("读取插件 jar 内默认配置失败: " + t);
+        }
+        boolean needDefault = !file.isFile();
+        if (!needDefault) {
+            try {
+                FileConfiguration probe = YamlConfiguration.loadConfiguration(file);
+                if (!probe.contains("time-zone") && !probe.contains("group")) {
+                    needDefault = true;
+                }
+            } catch (Throwable t) {
+                getLogger().warning("读取现有 config.yml 失败: " + t);
+                needDefault = true;
+            }
+        }
+        if (needDefault) {
+            if (file.isFile()) {
+                File backup = new File(folder, "config.yml.bak-" + System.currentTimeMillis());
+                if (file.renameTo(backup)) {
+                    getLogger().warning("检测到不属于本插件的 config.yml，已备份为 " + backup.getName());
+                } else {
+                    getLogger().warning("旧 config.yml 备份失败，将直接覆盖");
+                }
+            }
+            copyBundledConfig(file);
+        }
+        FileConfiguration fileConfig = YamlConfiguration.loadConfiguration(file);
+        this.settings = ClockSettings.from(fileConfig, defaults);
+    }
+
+    private FileConfiguration readBundledConfig() throws IOException {
+        java.util.jar.JarFile jar = new java.util.jar.JarFile(getFile());
+        try {
+            java.util.zip.ZipEntry entry = jar.getEntry("config.yml");
+            if (entry == null) {
+                throw new IOException("插件 jar 内缺少 config.yml");
+            }
+            InputStream in = jar.getInputStream(entry);
+            try {
+                return YamlConfiguration.loadConfiguration(new InputStreamReader(in, StandardCharsets.UTF_8));
+            } finally {
+                in.close();
+            }
+        } finally {
+            jar.close();
+        }
+    }
+
+    private void copyBundledConfig(File destination) {
+        java.util.jar.JarFile jar = null;
+        InputStream in = null;
+        try {
+            jar = new java.util.jar.JarFile(getFile());
+            java.util.zip.ZipEntry entry = jar.getEntry("config.yml");
+            if (entry == null) {
+                getLogger().severe("插件 jar 内缺少 config.yml，无法写入默认配置");
+                return;
+            }
+            in = jar.getInputStream(entry);
+            Files.copy(in, destination.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            getLogger().info("已从插件 jar 写出默认 config.yml");
+        } catch (Throwable t) {
+            getLogger().severe("写出默认 config.yml 失败: " + t);
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (jar != null) {
+                try {
+                    jar.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+}

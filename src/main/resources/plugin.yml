@@ -1,0 +1,14 @@
+name: HorizonClockIn
+main: dev.dsmnh.horizon.clockin.HorizonClockInPlugin
+version: '${project.version}'
+authors: [dsmnh]
+description: 玩家进服自动打卡与群组服共享统计
+commands:
+  horizonclockin:
+    description: 查看 HorizonClockIn 状态或重载配置
+    usage: /<command> <status|reload>
+    permission: horizonclockin.admin
+permissions:
+  horizonclockin.admin:
+    description: 管理 HorizonClockIn
+    default: op

@@ -1,0 +1,61 @@
+# HorizonClockIn 配置
+# 修改后可执行 /horizonclockin reload 重新读取文案与显示配置，打卡统计不会重载。
+
+# 日界线所在时区，每天 00:00 换日；时区或格式配置无效时回落到默认值。
+time-zone: "Asia/Shanghai"
+time-format: "HH:mm"
+date-format: "yyyy-MM-dd"
+
+# 每日名次明细保留天数，过期明细会自动清理；玩家的累计天数与连续天数不受影响。
+history-days: 60
+
+# 进服打卡卡片。可用占位符：
+# {PLAYER} 玩家名、{ORDINAL} 今天第几位、{TODAY_COUNT} 今日打卡人数、
+# {STREAK} 连续打卡天数、{TOTAL} 累计打卡天数、{TIME} 当前时间、{DATE} 当前日期。
+# 支持 & 颜色代码。卡片只发给进服的玩家本人，不广播。
+card:
+  # 今天第一次进服
+  first-join:
+    - '&8[&6&l深空矩阵·新视野&8]'
+    - '&4G&cT&6N&eE&aW&2H&bO&3R&9I&dZ&5O&fN&4S &f29x'
+    - '&7----------------------------'
+    - '&f员工 &b{PLAYER} &f上班打卡成功!'
+    - '&a你是今天第 &e{ORDINAL} &a位打卡的员工'
+    - '&a今日打卡人数: &e{TODAY_COUNT} &a人'
+    - '&a连续打卡: &e{STREAK} &a天 &7| &a累计打卡: &e{TOTAL} &a天'
+    - '&6当前时间: &e{TIME} &7| &e{DATE}'
+    - '&7----------------------------'
+    - '&f准备好寻找&6戴&c墨&9镜&5的&e大&a头&f隐藏的&b真&c相&f了吗？'
+  # 同一天再次进服或换到群组内另一个子服
+  already-checked:
+    - '&8[&6&l深空矩阵·新视野&8]'
+    - '&4G&cT&6N&eE&aW&2H&bO&3R&9I&dZ&5O&fN&4S &f29x'
+    - '&7----------------------------'
+    - '&f员工 &b{PLAYER} &f今日已打卡!'
+    - '&a你是今天第 &e{ORDINAL} &a位打卡的员工'
+    - '&a今日打卡人数: &e{TODAY_COUNT} &a人'
+    - '&a连续打卡: &e{STREAK} &a天 &7| &a累计打卡: &e{TOTAL} &a天'
+    - '&6当前时间: &e{TIME} &7| &e{DATE}'
+    - '&7----------------------------'
+    - '&f准备好寻找&6戴&c墨&9镜&5的&e大&a头&f隐藏的&b真&c相&f了吗？'
+
+messages:
+  # 群组模式下数据库不可用时发给进服玩家的提示；本次不计入打卡。
+  unavailable: '&c打卡服务暂不可用，本次未计入，请稍后重新进服。'
+
+# 群组服开关：false 时完全不连接数据库，统计写入本插件目录的 data.yml；
+# true 时多个后端共享同一个 MySQL 库，统计按 group-id 汇总。
+# 同一组的后端必须使用相同的 group-id、数据库与表前缀，并且各自使用不同的 server-id。
+group:
+  enabled: false
+  group-id: "main"
+  server-id: "backend-1"
+  mysql:
+    host: "localhost"
+    port: 3306
+    database: "horizon_clockin"
+    username: ""
+    password: ""
+    # 数据表前缀，只允许字母、数字与下划线
+    table-prefix: "hci_"
+    pool-size: 4
