@@ -11,6 +11,12 @@ import org.bukkit.configuration.file.FileConfiguration;
  * 配置快照。只读，重载时整体替换，不在运行中修改。
  */
 public final class ClockSettings {
+    /** 无 jar 默认配置可用时的代码内回退文案，与 config.yml 保持一致。 */
+    private static final String[] BUILT_IN_WELCOME = {
+        "&8[&6&l深空矩阵·新视野&8] &6&l入职通知",
+        "&e欢迎 &b&l{PLAYER} &e入职&6&l深空矩阵&e，&f你准备好寻找&6戴&c墨&9镜&5的&e大&a头&f隐藏的&b真&c相&f了吗？"
+    };
+
     public final String timezone;
     public final ZoneId zone;
     public final DateTimeFormatter timeFormatter;
@@ -19,6 +25,8 @@ public final class ClockSettings {
     public final List<String> firstJoinCard;
     public final List<String> alreadyCheckedCard;
     public final String unavailableMessage;
+    public final boolean welcomeEnabled;
+    public final List<String> welcomeLines;
 
     public final boolean groupEnabled;
     public final String groupId;
@@ -48,6 +56,13 @@ public final class ClockSettings {
         this.firstJoinCard = lines(file, defaults, "card.first-join");
         this.alreadyCheckedCard = lines(file, defaults, "card.already-checked");
         this.unavailableMessage = text(file, defaults, "messages.unavailable", "&c打卡服务暂不可用，本次未计入，请稍后重新进服。");
+        this.welcomeEnabled = bool(file, defaults, "welcome.enabled", true);
+        String welcomePath = "welcome.announce-lines";
+        if ((file != null && file.contains(welcomePath)) || (defaults != null && defaults.contains(welcomePath))) {
+            this.welcomeLines = lines(file, defaults, welcomePath);
+        } else {
+            this.welcomeLines = Collections.unmodifiableList(new ArrayList<String>(java.util.Arrays.asList(BUILT_IN_WELCOME)));
+        }
 
         this.groupEnabled = bool(file, defaults, "group.enabled", false);
         this.groupId = text(file, defaults, "group.group-id", "main").trim();
