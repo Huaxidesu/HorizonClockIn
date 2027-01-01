@@ -28,6 +28,8 @@ public final class HorizonClockInPlugin extends JavaPlugin {
     private volatile ClockSettings settings;
     private volatile CheckInStore store;
     private volatile GroupService groupService;
+    private volatile WelcomeRelay welcomeRelay;
+    private volatile WelcomeAnnouncer welcomeAnnouncer;
     private ExecutorService joinExecutor;
 
     @Override
@@ -48,6 +50,13 @@ public final class HorizonClockInPlugin extends JavaPlugin {
         } else {
             store = new LocalStore(new File(getDataFolder(), "data.yml"), settings.historyDays, getLogger());
         }
+        try {
+            welcomeRelay = new WelcomeRelay(this);
+            welcomeRelay.register();
+            welcomeAnnouncer = new WelcomeAnnouncer(this);
+        } catch (Throwable t) {
+            getLogger().log(Level.WARNING, "初始化新玩家欢迎模块失败，本服欢迎或将不可用", t);
+        }
         joinExecutor = Executors.newSingleThreadExecutor(runnable -> {
             Thread thread = new Thread(runnable, "HorizonClockIn-Join");
             thread.setDaemon(true);
@@ -60,11 +69,20 @@ public final class HorizonClockInPlugin extends JavaPlugin {
         }
         getLogger().info("HorizonClockIn " + getDescription().getVersion() + " 已启用："
                 + (settings.groupEnabled ? "群组模式（异步连接 MySQL）" : "单服模式（本地 data.yml）")
-                + "，时区 " + settings.timezone);
+                + "，时区 " + settings.timezone
+                + "，欢迎公告 " + (settings.welcomeEnabled ? "开（" + Math.min(settings.welcomeLines.size(), Text.MAX_WELCOME_LINES) + " 行）" : "关"));
     }
 
     @Override
     public void onDisable() {
+        WelcomeRelay relay = welcomeRelay;
+        if (relay != null) {
+            try {
+                relay.unregister();
+            } catch (Throwable t) {
+                getLogger().log(Level.WARNING, "注销欢迎彩字通道时出错", t);
+            }
+        }
         getServer().getScheduler().cancelTasks(this);
         if (joinExecutor != null) {
             joinExecutor.shutdown();
@@ -98,6 +116,14 @@ public final class HorizonClockInPlugin extends JavaPlugin {
         return groupService;
     }
 
+    public WelcomeRelay getWelcomeRelay() {
+        return welcomeRelay;
+    }
+
+    public WelcomeAnnouncer getWelcomeAnnouncer() {
+        return welcomeAnnouncer;
+    }
+
     /**
      * 只重新读取配置与文案；已有统计和群组连接保持不变。
      */
@@ -111,10 +137,11 @@ public final class HorizonClockInPlugin extends JavaPlugin {
      */
     public void handleJoin(final UUID uuid, final String playerName, final Player player) {
         final ClockSettings current = settings;
+        final boolean playedBefore = detectPlayedBefore(player, playerName);
         if (!current.groupEnabled) {
             try {
                 CheckInResult result = store.checkIn(uuid, playerName, current.today());
-                deliver(player, current, result);
+                deliver(player, current, result, playedBefore);
             } catch (Throwable t) {
                 logJoinFailure(playerName, t);
                 sendUnavailable(player, current);
@@ -149,7 +176,7 @@ public final class HorizonClockInPlugin extends JavaPlugin {
                             if (finalFailed) {
                                 sendUnavailable(player, current);
                             } else {
-                                deliver(player, current, finalResult);
+                                deliver(player, current, finalResult, playedBefore);
                             }
                         }
                     });
@@ -160,7 +187,20 @@ public final class HorizonClockInPlugin extends JavaPlugin {
         }
     }
 
-    private void deliver(Player player, ClockSettings current, CheckInResult result) {
+    /**
+     * 在主线程、玩家刚触发 PlayerJoinEvent 时读取历史进服标记。
+     * 读取失败时保守地视为老玩家，避免向现有玩家误播；新玩家实测若恒为 true 属于前置风险。
+     */
+    private boolean detectPlayedBefore(Player player, String playerName) {
+        try {
+            return player.hasPlayedBefore();
+        } catch (Throwable t) {
+            getLogger().log(Level.WARNING, "读取玩家 " + playerName + " 的 hasPlayedBefore 失败，按老玩家处理不发欢迎", t);
+            return true;
+        }
+    }
+
+    private void deliver(final Player player, final ClockSettings current, CheckInResult result, boolean playedBefore) {
         ZonedDateTime now = ZonedDateTime.now(current.zone);
         String time = now.format(current.timeFormatter);
         String date = now.format(current.dateFormatter);
@@ -168,6 +208,32 @@ public final class HorizonClockInPlugin extends JavaPlugin {
         for (String line : Text.renderCard(template, player.getName(), result, time, date)) {
             player.sendMessage(line);
         }
+        if (!WelcomeAnnouncer.shouldAnnounce(current, result, playedBefore)) {
+            return;
+        }
+        final WelcomeAnnouncer announcer = welcomeAnnouncer;
+        if (announcer == null) {
+            getLogger().warning("[欢迎] 欢迎模块未初始化，仅完成打卡：" + playerNameForLog(player.getName()));
+            return;
+        }
+        try {
+            // 先发原打卡卡片，再在下一 tick 的主线程广播欢迎并转发；不在进服事件分发栈里直接写代理。
+            getServer().getScheduler().runTask(this, new Runnable() {
+                @Override
+                public void run() {
+                    if (!player.isOnline()) {
+                        return;
+                    }
+                    announcer.announce(player, current);
+                }
+            });
+        } catch (Throwable t) {
+            getLogger().log(Level.WARNING, "[欢迎] 无法为 " + playerNameForLog(player.getName()) + " 调度欢迎公告（打卡已完成）", t);
+        }
+    }
+
+    private static String playerNameForLog(String raw) {
+        return raw == null ? "" : raw.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
     }
 
     private void sendUnavailable(Player player, ClockSettings current) {

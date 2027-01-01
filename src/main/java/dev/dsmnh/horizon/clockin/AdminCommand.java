@@ -47,6 +47,22 @@ public final class AdminCommand implements CommandExecutor {
         sender.sendMessage(Text.colorize("&7模式: &f" + (s.groupEnabled ? "群组服（MySQL）" : "单服（本地 data.yml）")));
         String today = s.today();
         sender.sendMessage(Text.colorize("&7时区: &f" + s.timezone + " &7| 今日: &f" + today));
+        WelcomeRelay relay = plugin.getWelcomeRelay();
+        int effectiveLines = Math.min(s.welcomeLines.size(), Text.MAX_WELCOME_LINES);
+        String channelState;
+        if (relay == null) {
+            channelState = "&c未初始化（仅本服公告）";
+        } else if (relay.isRegistered()) {
+            channelState = "&a已注册（BungeeCord/horizonclockin）";
+        } else {
+            String reason = relay.getLastError();
+            channelState = "&c未注册（仅本服公告）" + (reason == null || reason.isEmpty() ? "" : " &7原因: &f" + reason);
+        }
+        sender.sendMessage(Text.colorize("&7欢迎公告: " + (s.welcomeEnabled ? "&a开" : "&c关")
+                + "&7（&f" + effectiveLines + "&7 行）&7 | 跨服彩字通道: " + channelState));
+        sender.sendMessage(Text.colorize("&7跨服去重: &f" + (s.groupEnabled
+                ? "群组模式（共享打卡库，全组只公告首次进服）"
+                : "仅本服（无共享记录，换后端可能再次公告）")));
         if (s.groupEnabled) {
             GroupService group = plugin.getGroupService();
             ClockSettings active = group == null ? s : group.getSettings();

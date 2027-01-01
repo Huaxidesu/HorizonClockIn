@@ -113,6 +113,33 @@ public class WelcomeRulesTest {
     }
 
     @Test
+    public void shouldAnnounceTruthTable() {
+        YamlConfiguration bundled = bundledYaml();
+        ClockSettings on = ClockSettings.from(bundled, null);
+        YamlConfiguration offYaml = new YamlConfiguration();
+        offYaml.set("welcome.enabled", false);
+        ClockSettings off = ClockSettings.from(offYaml, bundled);
+        CheckInResult newPlayer = new CheckInResult(1, 1, 1, 1, true, true, "2027-01-02");
+        CheckInResult existingToday = new CheckInResult(1, 1, 1, 1, false, false, "2027-01-02");
+        CheckInResult existingNextDay = new CheckInResult(1, 1, 2, 2, true, false, "2027-01-03");
+        assertTrue("仅三项同时满足才公告", WelcomeAnnouncer.shouldAnnounce(on, newPlayer, false));
+        assertFalse("总开关关闭不公告", WelcomeAnnouncer.shouldAnnounce(off, newPlayer, false));
+        assertFalse("不是首次建库：同日重复", WelcomeAnnouncer.shouldAnnounce(on, existingToday, false));
+        assertFalse("不是首次建库：已有玩家跨日", WelcomeAnnouncer.shouldAnnounce(on, existingNextDay, false));
+        assertFalse("老玩家守卫：此前已在本后端游玩", WelcomeAnnouncer.shouldAnnounce(on, newPlayer, true));
+        assertFalse("空参数安全", WelcomeAnnouncer.shouldAnnounce(null, newPlayer, false));
+        assertFalse("空参数安全", WelcomeAnnouncer.shouldAnnounce(on, null, false));
+        writerTestForRelayOrigin();
+    }
+
+    private void writerTestForRelayOrigin() {
+        assertEquals("gtnh1", WelcomeRelay.safeOrigin("gtnh1"));
+        assertEquals("unknown", WelcomeRelay.safeOrigin(null));
+        assertEquals("unknown", WelcomeRelay.safeOrigin("  \n\t "));
+        assertEquals("main backend", WelcomeRelay.safeOrigin("main\nbackend"));
+    }
+
+    @Test
     public void welcomeDefaultsAndOverrides() {
         YamlConfiguration bundled = bundledYaml();
         ClockSettings fallback = ClockSettings.from(new YamlConfiguration(), bundled);
