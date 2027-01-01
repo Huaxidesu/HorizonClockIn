@@ -46,15 +46,17 @@ public final class LocalStore implements CheckInStore {
                 ordinal = dayState.order.get(id);
             }
             int count = dayState == null ? ordinal : Math.max(dayState.count, ordinal);
-            return new CheckInResult(ordinal, count, player.streak, player.total, false, day);
+            return new CheckInResult(ordinal, count, player.streak, player.total, false, false, day);
         }
         if (dayState != null && dayState.order.containsKey(id)) {
             int ordinal = dayState.order.get(id);
             int streak = player == null ? 1 : player.streak;
             int total = player == null ? 1 : player.total;
-            return new CheckInResult(ordinal, dayState.count, streak, total, false, day);
+            return new CheckInResult(ordinal, dayState.count, streak, total, false, false, day);
         }
 
+        // 只有本次在这个分支里新建玩家记录才算首次进库；已有记录跨日打卡不算。
+        boolean firstEver = player == null;
         PlayerState previousPlayer = player == null ? null : player.copy();
         DayState previousDay = dayState == null ? null : dayState.copy();
 
@@ -94,7 +96,7 @@ public final class LocalStore implements CheckInStore {
             }
             throw ex;
         }
-        return new CheckInResult(ordinal, dayState.count, streak, total, true, day);
+        return new CheckInResult(ordinal, dayState.count, streak, total, true, firstEver, day);
     }
 
     @Override

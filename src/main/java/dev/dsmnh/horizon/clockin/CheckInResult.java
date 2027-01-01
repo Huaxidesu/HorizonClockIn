@@ -9,14 +9,17 @@ public final class CheckInResult {
     public final int streak;
     public final int total;
     public final boolean firstToday;
+    /** 本次事务是否首次在持久化存储中建立该玩家记录。仅用于新玩家欢迎，不等同于“今天第一次”。 */
+    public final boolean firstEver;
     public final String day;
 
-    public CheckInResult(int ordinal, int todayCount, int streak, int total, boolean firstToday, String day) {
+    public CheckInResult(int ordinal, int todayCount, int streak, int total, boolean firstToday, boolean firstEver, String day) {
         this.ordinal = ordinal;
         this.todayCount = todayCount;
         this.streak = streak;
         this.total = total;
         this.firstToday = firstToday;
+        this.firstEver = firstEver;
         this.day = day;
     }
 }

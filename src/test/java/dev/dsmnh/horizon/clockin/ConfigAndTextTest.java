@@ -46,7 +46,7 @@ public class ConfigAndTextTest {
     @Test
     public void firstCardRendersApprovedPreview() {
         ClockSettings s = defaults();
-        CheckInResult result = new CheckInResult(12, 12, 5, 23, true, "2026-12-23");
+        CheckInResult result = new CheckInResult(12, 12, 5, 23, true, true, "2026-12-23");
         List<String> lines = Text.renderCard(s.firstJoinCard, "Huaxidesu", result, "14:32", "2026-12-23");
         assertEquals(10, lines.size());
         assertEquals(ChatColor.translateAlternateColorCodes('&', "&8[&6&l深空矩阵·新视野&8]"), lines.get(0));
@@ -61,7 +61,7 @@ public class ConfigAndTextTest {
     @Test
     public void repeatCardRendersSameOrdinalWithUpdatedCount() {
         ClockSettings s = defaults();
-        CheckInResult result = new CheckInResult(12, 15, 5, 23, false, "2026-12-23");
+        CheckInResult result = new CheckInResult(12, 15, 5, 23, false, false, "2026-12-23");
         List<String> lines = Text.renderCard(s.alreadyCheckedCard, "Huaxidesu", result, "18:06", "2026-12-23");
         assertEquals(10, lines.size());
         assertEquals("员工 Huaxidesu 今日已打卡!", ChatColor.stripColor(lines.get(3)));

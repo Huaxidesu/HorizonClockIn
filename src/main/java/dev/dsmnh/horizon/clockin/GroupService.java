@@ -202,8 +202,11 @@ public final class GroupService implements CheckInStore {
                     }
                 }
             }
-            return new CheckInResult(lastOrdinal, count, streak, total, false, day);
+            return new CheckInResult(lastOrdinal, count, streak, total, false, false, day);
         }
+
+        // 事务开头 upsert 后，首次建行且尚未打卡的玩家是 total=0、last_day=NULL；已有记录至少打过一次。
+        final boolean firstEver = total == 0 && lastDay == null;
 
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + daily
                 + " (group_id, day, count) VALUES (?, ?, 0) ON DUPLICATE KEY UPDATE count = count")) {
@@ -257,7 +260,7 @@ public final class GroupService implements CheckInStore {
             ps.setLong(7, now);
             ps.executeUpdate();
         }
-        return new CheckInResult(newCount, newCount, newStreak, newTotal, true, day);
+        return new CheckInResult(newCount, newCount, newStreak, newTotal, true, firstEver, day);
     }
 
     @Override

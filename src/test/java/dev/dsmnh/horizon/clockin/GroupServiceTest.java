@@ -124,6 +124,7 @@ public class GroupServiceTest {
 
         CheckInResult a1 = serverA.checkIn(alice, "Alice", "2026-12-23");
         assertTrue(a1.firstToday);
+        assertTrue("首次建行应为 firstEver", a1.firstEver);
         assertEquals(1, a1.ordinal);
         assertEquals(1, a1.todayCount);
         assertEquals(1, a1.streak);
@@ -131,6 +132,7 @@ public class GroupServiceTest {
 
         CheckInResult b1 = serverB.checkIn(bob, "Bob", "2026-12-23");
         assertTrue(b1.firstToday);
+        assertTrue(b1.firstEver);
         assertEquals(2, b1.ordinal);
         assertEquals(2, b1.todayCount);
         assertEquals(1, b1.streak);
@@ -139,6 +141,7 @@ public class GroupServiceTest {
         // Alice 当天换到 B 服：名次、连续、累计不变，只看到更新的今日人数。
         CheckInResult repeat = serverB.checkIn(alice, "Alice", "2026-12-23");
         assertFalse(repeat.firstToday);
+        assertFalse("换到另一个后端不应再是 firstEver", repeat.firstEver);
         assertEquals(1, repeat.ordinal);
         assertEquals(2, repeat.todayCount);
         assertEquals(1, repeat.streak);
@@ -148,11 +151,13 @@ public class GroupServiceTest {
         // 次日：Bob 在 A 服打卡，Alice 在 B 服打卡，连续与累计各自 +1。
         CheckInResult bobNext = serverA.checkIn(bob, "Bob", "2026-12-24");
         assertTrue(bobNext.firstToday);
+        assertFalse("次日打卡仍是已有玩家", bobNext.firstEver);
         assertEquals(1, bobNext.ordinal);
         assertEquals(2, bobNext.streak);
         assertEquals(2, bobNext.total);
         CheckInResult aliceNext = serverB.checkIn(alice, "Alice", "2026-12-24");
         assertTrue(aliceNext.firstToday);
+        assertFalse(aliceNext.firstEver);
         assertEquals(2, aliceNext.ordinal);
         assertEquals(2, aliceNext.todayCount);
         assertEquals(2, aliceNext.streak);
@@ -160,11 +165,13 @@ public class GroupServiceTest {
 
         // 断签一天：连续重置为 1，累计继续增加。
         CheckInResult carolFirst = serverB.checkIn(carol, "Carol", "2026-12-26");
+        assertTrue(carolFirst.firstEver);
         assertEquals(1, carolFirst.ordinal);
         assertEquals(1, carolFirst.streak);
         assertEquals(1, carolFirst.total);
         CheckInResult bobAfterGap = serverB.checkIn(bob, "Bob", "2026-12-26");
         assertTrue(bobAfterGap.firstToday);
+        assertFalse(bobAfterGap.firstEver);
         assertEquals(2, bobAfterGap.ordinal);
         assertEquals(1, bobAfterGap.streak);
         assertEquals(3, bobAfterGap.total);
@@ -226,6 +233,7 @@ public class GroupServiceTest {
             for (Future<CheckInResult> future : futures) {
                 CheckInResult result = future.get(20, TimeUnit.SECONDS);
                 assertTrue("每个玩家当天首次打卡应为 firstToday", result.firstToday);
+                assertTrue("每个新玩家首次建库应为 firstEver", result.firstEver);
                 ordinals.add(result.ordinal);
                 assertEquals(1, result.streak);
                 assertEquals(1, result.total);
@@ -260,10 +268,14 @@ public class GroupServiceTest {
             }
             start.countDown();
             int firstCount = 0;
+            int firstEverCount = 0;
             for (Future<CheckInResult> future : futures) {
                 CheckInResult result = future.get(20, TimeUnit.SECONDS);
                 if (result.firstToday) {
                     firstCount++;
+                }
+                if (result.firstEver) {
+                    firstEverCount++;
                 }
                 assertEquals(1, result.ordinal);
                 assertEquals(1, result.todayCount);
@@ -271,6 +283,7 @@ public class GroupServiceTest {
                 assertEquals(1, result.total);
             }
             assertEquals("同一玩家并发打卡只应有一次首次计入", 1, firstCount);
+            assertEquals("同一玩家并发打卡只应有一次首次建库", 1, firstEverCount);
             assertEquals(1, serverA.todayCount(day));
             try (Connection c = DriverManager.getConnection(dbUrl(), user, password); Statement st = c.createStatement();
                  ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM " + PREFIX + "checkins WHERE group_id = 'it-group' AND day = '" + day + "'")) {
