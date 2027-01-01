@@ -20,6 +20,10 @@ import org.bukkit.plugin.messaging.PluginMessageListener;
  */
 public final class WelcomeRelay implements PluginMessageListener {
     public static final String PROXY_CHANNEL = "BungeeCord";
+    /** 帧从生成到被目标后端接收的最大允许时延；超过视为代理积压的过期公告。 */
+    public static final long MAX_FRAME_AGE_MS = 10000L;
+    /** 允许的发送端时钟超前上限，防止把明显来自未来的异常时间戳当成新鲜帧。 */
+    public static final long MAX_FUTURE_SKEW_MS = 60000L;
     private static final int SENT_ID_CAPACITY = 128;
 
     /** 一次跨服投递的结果，用于日志和状态输出。 */
@@ -56,6 +60,7 @@ public final class WelcomeRelay implements PluginMessageListener {
     });
     private final AtomicInteger warningCount = new AtomicInteger();
     private final AtomicInteger droppedFrames = new AtomicInteger();
+    private final AtomicInteger staleFrames = new AtomicInteger();
     private volatile boolean outgoingRegistered;
     private volatile boolean incomingRegistered;
     private volatile boolean accepting;
@@ -130,6 +135,23 @@ public final class WelcomeRelay implements PluginMessageListener {
         return droppedFrames.get();
     }
 
+    public int getStaleFrames() {
+        return staleFrames.get();
+    }
+
+    /**
+     * 判断收到的帧是否足够新鲜。BungeeCord 在目标后端无人在线时可能积压 Forward，
+     * 等后一个玩家登录才送达；此类帧针对的是过去时刻的在线玩家，必须丢弃，
+     * 否则迟到者会被展示一条不属于当前时刻的欢迎，甚至新玩家换到空后端时自己再收一次。
+     */
+    static boolean isFreshFrame(WelcomeCodec.Frame frame, long nowMillis) {
+        if (frame == null || frame.sentAtMillis <= 0) {
+            return false;
+        }
+        long age = nowMillis - frame.sentAtMillis;
+        return age <= MAX_FRAME_AGE_MS && age >= -MAX_FUTURE_SKEW_MS;
+    }
+
     /**
      * 主线程调用：把已渲染的两行彩色公告封帧并经任一在线玩家的 BungeeCord 连接交给代理。
      * 优先使用新人自己的连接，其次使用当前任一在线玩家。无回执，返回 SENT 仅表示交给代理。
@@ -154,7 +176,7 @@ public final class WelcomeRelay implements PluginMessageListener {
             long id = nextMessageId.incrementAndGet();
             final byte[] frame;
             try {
-                frame = WelcomeCodec.encodeFrame(new WelcomeCodec.Frame(id, origin, coloredLines));
+                frame = WelcomeCodec.encodeFrame(new WelcomeCodec.Frame(id, System.currentTimeMillis(), origin, coloredLines));
             } catch (IllegalArgumentException ex) {
                 lastError = safeMessage(ex.getMessage());
                 SendStatus status = ex.getMessage() != null && ex.getMessage().contains("字节") && ex.getMessage().contains("超过")
@@ -219,6 +241,13 @@ public final class WelcomeRelay implements PluginMessageListener {
         }
         if (sentIds.containsKey(Long.valueOf(frame.id))) {
             // Forward/ALL 也可能把本机发出的帧送回发送端：按消息 id 丢弃。
+            return;
+        }
+        long nowMillis = System.currentTimeMillis();
+        if (!isFreshFrame(frame, nowMillis)) {
+            // 代理积压后迟到：当时本后端没有应显示的在线玩家，或消息已过期。
+            staleFrames.incrementAndGet();
+            plugin.getLogger().info("[欢迎] 忽略过期的跨服彩字公告（发出后 " + (nowMillis - frame.sentAtMillis) + " ms 才到达）");
             return;
         }
         try {

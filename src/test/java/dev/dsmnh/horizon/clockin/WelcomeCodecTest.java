@@ -2,6 +2,7 @@ package dev.dsmnh.horizon.clockin;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -25,12 +26,13 @@ public class WelcomeCodecTest {
 
     @Test
     public void frameRoundTripPreservesColoredLinesAndMetadata() {
-        WelcomeCodec.Frame source = new WelcomeCodec.Frame(123456789012345L, "gtnh2", DEFAULT_LINES);
+        WelcomeCodec.Frame source = new WelcomeCodec.Frame(123456789012345L, 1767225600123L, "gtnh2", DEFAULT_LINES);
         byte[] encoded = WelcomeCodec.encodeFrame(source);
         assertEquals("HCIW", new String(encoded, 0, 4, StandardCharsets.US_ASCII));
         WelcomeCodec.Frame decoded = WelcomeCodec.decodeFrame(encoded);
         assertNotNull(decoded);
         assertEquals(source.id, decoded.id);
+        assertEquals("原创建帧时间戳应往返保留", 1767225600123L, decoded.sentAtMillis);
         assertEquals("gtnh2", decoded.originId);
         assertEquals(DEFAULT_LINES, decoded.lines);
         assertArrayEquals(encoded, WelcomeCodec.encodeFrame(decoded));
@@ -129,7 +131,11 @@ public class WelcomeCodecTest {
         byte[] wrongVersion = valid.clone();
         wrongVersion[4] = 2;
         assertNull(WelcomeCodec.decodeFrame(wrongVersion));
-        int countOffset = 4 + 1 + 8 + 2 + "gtnh1".length();
+        int timestampOffset = 4 + 1 + 8;
+        byte[] zeroTimestamp = valid.clone();
+        Arrays.fill(zeroTimestamp, timestampOffset, timestampOffset + 8, (byte) 0);
+        assertNull("零时间戳应拒绝", WelcomeCodec.decodeFrame(zeroTimestamp));
+        int countOffset = 4 + 1 + 8 + 8 + 2 + "gtnh1".length();
         byte[] zeroLines = valid.clone();
         zeroLines[countOffset] = 0;
         zeroLines[countOffset + 1] = 0;
@@ -196,6 +202,31 @@ public class WelcomeCodecTest {
             fail("包装超限帧应拒绝");
         } catch (IllegalArgumentException expected) {
         }
+    }
+
+    @Test
+    public void encodedFrameCarriesSendTimeAndRejectsInvalidTimestamp() {
+        WelcomeCodec.Frame frame = new WelcomeCodec.Frame(99L, 1700000000123L, "gtnh1", DEFAULT_LINES);
+        byte[] encoded = WelcomeCodec.encodeFrame(frame);
+        WelcomeCodec.Frame decoded = WelcomeCodec.decodeFrame(encoded);
+        assertNotNull(decoded);
+        assertEquals(1700000000123L, decoded.sentAtMillis);
+        try {
+            WelcomeCodec.encodeFrame(new WelcomeCodec.Frame(99L, 0L, "gtnh1", DEFAULT_LINES));
+            fail("零时间戳不能编码");
+        } catch (IllegalArgumentException expected) {
+        }
+    }
+
+    @Test
+    public void freshnessAcceptsLiveFramesAndRejectsDelayedReplay() {
+        long now = 2000000000000L;
+        assertTrue(WelcomeRelay.isFreshFrame(new WelcomeCodec.Frame(1L, now, "gtnh1", DEFAULT_LINES), now));
+        assertTrue(WelcomeRelay.isFreshFrame(new WelcomeCodec.Frame(1L, now - WelcomeRelay.MAX_FRAME_AGE_MS, "gtnh1", DEFAULT_LINES), now));
+        assertFalse("超过新鲜窗口的代理积压帧必须丢弃", WelcomeRelay.isFreshFrame(new WelcomeCodec.Frame(1L, now - WelcomeRelay.MAX_FRAME_AGE_MS - 1L, "gtnh1", DEFAULT_LINES), now));
+        assertTrue("容忍小幅时钟超前", WelcomeRelay.isFreshFrame(new WelcomeCodec.Frame(1L, now + 5000L, "gtnh1", DEFAULT_LINES), now));
+        assertFalse("明显来自未来的异常时间戳应丢弃", WelcomeRelay.isFreshFrame(new WelcomeCodec.Frame(1L, now + WelcomeRelay.MAX_FUTURE_SKEW_MS + 1L, "gtnh1", DEFAULT_LINES), now));
+        assertFalse(WelcomeRelay.isFreshFrame(null, now));
     }
 
     private static String repeat(char c, int n) {

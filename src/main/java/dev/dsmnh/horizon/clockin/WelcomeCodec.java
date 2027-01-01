@@ -39,11 +39,18 @@ public final class WelcomeCodec {
     /** 一条欢迎公告帧；lines 为已渲染的带 § 颜色码文本，构造后不可修改。 */
     public static final class Frame {
         public final long id;
+        /** 发送端生成帧时的墙钟毫秒时间戳，用于丢弃代理积压后才到达的过期公告。 */
+        public final long sentAtMillis;
         public final String originId;
         public final List<String> lines;
 
         public Frame(long id, String originId, List<String> lines) {
+            this(id, System.currentTimeMillis(), originId, lines);
+        }
+
+        public Frame(long id, long sentAtMillis, String originId, List<String> lines) {
             this.id = id;
+            this.sentAtMillis = sentAtMillis;
             this.originId = originId;
             this.lines = lines == null ? null : Collections.unmodifiableList(new ArrayList<String>(lines));
         }
@@ -56,12 +63,14 @@ public final class WelcomeCodec {
         }
         validateLines(frame.lines);
         validateOrigin(frame.originId);
+        validateTimestamp(frame.sentAtMillis);
         try {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream(256);
             DataOutputStream out = new DataOutputStream(bytes);
             out.write(MAGIC);
             out.writeByte(VERSION);
             out.writeLong(frame.id);
+            out.writeLong(frame.sentAtMillis);
             out.writeUTF(frame.originId);
             out.writeShort(frame.lines.size());
             for (String line : frame.lines) {
@@ -96,6 +105,10 @@ public final class WelcomeCodec {
                 return null;
             }
             long id = in.readLong();
+            long sentAtMillis = in.readLong();
+            if (sentAtMillis <= 0) {
+                return null;
+            }
             String origin = in.readUTF();
             if (!isValidOrigin(origin)) {
                 return null;
@@ -115,7 +128,7 @@ public final class WelcomeCodec {
             if (in.available() != 0) {
                 return null;
             }
-            return new Frame(id, origin, lines);
+            return new Frame(id, sentAtMillis, origin, lines);
         } catch (EOFException ex) {
             return null;
         } catch (IOException ex) {
@@ -200,14 +213,20 @@ public final class WelcomeCodec {
 
     private static boolean isValidOrigin(String origin) {
         return origin != null && !origin.isEmpty() && origin.length() <= MAX_ORIGIN_CHARS
-                && !containsControl(origin, true);
+                && !containsControl(origin);
     }
 
     private static boolean isValidLine(String line) {
-        return line != null && Text.visibleLength(line) <= MAX_VISIBLE_CHARS && !containsControl(line, false);
+        return line != null && Text.visibleLength(line) <= MAX_VISIBLE_CHARS && !containsControl(line);
     }
 
-    private static boolean containsControl(String value, boolean rejectColorMarker) {
+    private static void validateTimestamp(long sentAtMillis) {
+        if (sentAtMillis <= 0) {
+            throw new IllegalArgumentException("时间戳非法");
+        }
+    }
+
+    private static boolean containsControl(String value) {
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
             if (c < 0x20 || c == 0x7F) {
