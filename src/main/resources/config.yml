@@ -11,8 +11,10 @@ history-days: 60
 
 # 进服打卡卡片。可用占位符：
 # {PLAYER} 玩家名、{ORDINAL} 今天第几位、{TODAY_COUNT} 今日打卡人数、
+# {ONLINE} 当前在线员工（群组模式为同群组全部已升级后端之和）、
 # {STREAK} 连续打卡天数、{TOTAL} 累计打卡天数、{TIME} 当前时间、{DATE} 当前日期。
 # 支持 & 颜色代码。卡片只发给进服的玩家本人，不广播。
+# 旧版默认模板在内存中自动补上在线员工行，不改写已有配置文件；自定义模板保持原样。
 card:
   # 今天第一次进服
   first-join:
@@ -22,6 +24,7 @@ card:
     - '&f员工 &b{PLAYER} &f上班打卡成功!'
     - '&a你是今天第 &e{ORDINAL} &a位打卡的员工'
     - '&a今日打卡人数: &e{TODAY_COUNT} &a人'
+    - '&a当前在线员工: &e{ONLINE} &a人'
     - '&a连续打卡: &e{STREAK} &a天 &7| &a累计打卡: &e{TOTAL} &a天'
     - '&6当前时间: &e{TIME} &7| &e{DATE}'
     - '&7----------------------------'
@@ -34,6 +37,7 @@ card:
     - '&f员工 &b{PLAYER} &f今日已打卡!'
     - '&a你是今天第 &e{ORDINAL} &a位打卡的员工'
     - '&a今日打卡人数: &e{TODAY_COUNT} &a人'
+    - '&a当前在线员工: &e{ONLINE} &a人'
     - '&a连续打卡: &e{STREAK} &a天 &7| &a累计打卡: &e{TOTAL} &a天'
     - '&6当前时间: &e{TIME} &7| &e{DATE}'
     - '&7----------------------------'
@@ -54,6 +58,13 @@ welcome:
   announce-lines:
     - '&8[&6&l深空矩阵·新视野&8] &6&l入职通知'
     - '&e欢迎 &b&l{PLAYER} &e入职&6&l深空矩阵&e，&f你准备好寻找&6戴&c墨&9镜&5的&e大&a头&f隐藏的&b真&c相&f了吗？'
+
+# 玩家打卡统计菜单。enabled=false 时不打开菜单也不提交查询，不影响进服打卡与欢迎。
+# server-labels 可按 server-id 配置显示名与颜色；留空时自动发现并直接显示原始 ID。
+# 同一个群组中的后端必须运行同一版本系列才能互相计入在线人数；单服模式只显示本服。
+stats:
+  enabled: true
+  server-labels: {}
 
 # 群组服开关：false 时完全不连接数据库，统计写入本插件目录的 data.yml；
 # true 时多个后端共享同一个 MySQL 库，统计按 group-id 汇总。

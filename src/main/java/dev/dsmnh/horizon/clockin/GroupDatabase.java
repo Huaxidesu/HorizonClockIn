@@ -32,6 +32,8 @@ public final class GroupDatabase {
     private final BlockingQueue<Connection> idle = new LinkedBlockingQueue<Connection>();
     private final List<Connection> all = Collections.synchronizedList(new ArrayList<Connection>());
     private volatile boolean connected;
+    /** 仅表示在线租约辅助表是否可用；创建失败不能中断原有打卡功能。 */
+    private volatile boolean presenceReady;
     private String jdbcUrl;
 
     public GroupDatabase(ClockSettings settings, Logger logger) {
@@ -51,6 +53,10 @@ public final class GroupDatabase {
 
     public boolean isConnected() {
         return connected;
+    }
+
+    public boolean isPresenceReady() {
+        return connected && presenceReady;
     }
 
     public synchronized void connect() throws Exception {
@@ -215,6 +221,7 @@ public final class GroupDatabase {
 
     public synchronized void closeAll() {
         connected = false;
+        presenceReady = false;
         for (Connection c : new ArrayList<Connection>(all)) {
             closeQuietly(c);
         }
@@ -269,22 +276,87 @@ public final class GroupDatabase {
 
         Connection c = borrow();
         try {
+            SQLException firstDdlFailure = null;
             try (Statement st = c.createStatement()) {
                 for (String ddl : ddls) {
-                    st.executeUpdate(ddl);
-                }
-            }
-            try (PreparedStatement ps = c.prepareStatement("INSERT IGNORE INTO " + schema + " (version) VALUES (?)")) {
-                ps.setInt(1, SCHEMA_VERSION);
-                ps.executeUpdate();
-            }
-            try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT MAX(version) FROM " + schema)) {
-                if (rs.next()) {
-                    int version = rs.getInt(1);
-                    if (version != SCHEMA_VERSION) {
-                        throw new SQLException("不支持的群组数据结构版本: " + version + "（本插件支持 " + SCHEMA_VERSION + "）");
+                    try {
+                        st.executeUpdate(ddl);
+                    } catch (SQLException ddlFailure) {
+                        // 仅持有既有表 DML 权限的账号不能执行 CREATE TABLE IF NOT EXISTS；下面验证表确实可用后继续。
+                        if (firstDdlFailure == null) {
+                            firstDdlFailure = ddlFailure;
+                        }
                     }
                 }
+            }
+            // 四张原有业务表必须可访问；缺表、缺权限时仍按原行为拒绝启动群组打卡。
+            try (Statement st = c.createStatement()) {
+                for (String required : new String[]{schema, players, daily, checkins}) {
+                    try (ResultSet ignored = st.executeQuery("SELECT 1 FROM " + required + " LIMIT 0")) {
+                        // 仅验证可读，不读取业务行。
+                    } catch (SQLException verifiedFailure) {
+                        if (firstDdlFailure != null) {
+                            verifiedFailure.addSuppressed(firstDdlFailure);
+                        }
+                        throw verifiedFailure;
+                    }
+                }
+            }
+            if (firstDdlFailure != null) {
+                logger.info("群组打卡表已存在但数据库账号不能执行建表语句，使用既有四张业务表继续（在线人数辅助表若不可创建将降级）");
+            }
+            Integer schemaVersion = null;
+            try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT MAX(version) FROM " + schema)) {
+                if (rs.next()) {
+                    int raw = rs.getInt(1);
+                    if (!rs.wasNull()) {
+                        schemaVersion = Integer.valueOf(raw);
+                    }
+                }
+            }
+            if (schemaVersion == null) {
+                try (PreparedStatement ps = c.prepareStatement("INSERT IGNORE INTO " + schema + " (version) VALUES (?)")) {
+                    ps.setInt(1, SCHEMA_VERSION);
+                    ps.executeUpdate();
+                }
+                try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT MAX(version) FROM " + schema)) {
+                    if (rs.next()) {
+                        int raw = rs.getInt(1);
+                        if (!rs.wasNull()) {
+                            schemaVersion = Integer.valueOf(raw);
+                        }
+                    }
+                }
+                if (schemaVersion == null) {
+                    throw new SQLException("群组数据结构版本记录无法初始化");
+                }
+            }
+            if (schemaVersion.intValue() != SCHEMA_VERSION) {
+                throw new SQLException("不支持的群组数据结构版本: " + schemaVersion + "（本插件支持 " + SCHEMA_VERSION + "）");
+            }
+            try (Statement st = c.createStatement()) {
+                // 独立辅助表，不参与打卡事务，不改变 SCHEMA_VERSION。
+                st.executeUpdate("CREATE TABLE IF NOT EXISTS " + table("presence") + " ("
+                        + "group_id VARCHAR(64) NOT NULL, "
+                        + "server_id VARCHAR(64) NOT NULL, "
+                        + "online_count INT NOT NULL DEFAULT 0, "
+                        + "updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), "
+                        + "PRIMARY KEY (group_id, server_id)"
+                        + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+                // 在线成员租约用于跨服切换时按 UUID 去重，仍只属于在线辅助数据。
+                st.executeUpdate("CREATE TABLE IF NOT EXISTS " + table("presence_members") + " ("
+                        + "group_id VARCHAR(64) NOT NULL, "
+                        + "server_id VARCHAR(64) NOT NULL, "
+                        + "player_uuid CHAR(36) NOT NULL, "
+                        + "updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), "
+                        + "PRIMARY KEY (group_id, server_id, player_uuid), "
+                        + "KEY idx_presence_members_fresh (group_id, updated_at)"
+                        + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+                presenceReady = true;
+            } catch (SQLException ex) {
+                presenceReady = false;
+                // 权限不足或旧库只读时仍允许原有打卡继续工作，卡片在线合计降级。
+                logger.warning("在线人数租约表不可用，打卡与欢迎不受影响，群组在线人数将显示不可用: " + ex.getMessage());
             }
         } finally {
             release(c);

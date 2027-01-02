@@ -8,8 +8,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.time.ZonedDateTime;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -30,6 +33,9 @@ public final class HorizonClockInPlugin extends JavaPlugin {
     private volatile GroupService groupService;
     private volatile WelcomeRelay welcomeRelay;
     private volatile WelcomeAnnouncer welcomeAnnouncer;
+    private volatile StatsQueryService statsQueryService;
+    private volatile OnlinePresenceService onlinePresenceService;
+    private volatile InventorySortGuard sortGuard;
     private ExecutorService joinExecutor;
 
     @Override
@@ -50,6 +56,31 @@ public final class HorizonClockInPlugin extends JavaPlugin {
         } else {
             store = new LocalStore(new File(getDataFolder(), "data.yml"), settings.historyDays, getLogger());
         }
+        statsQueryService = new StatsQueryService((StatsStore) store, new StatsQueryService.Dispatcher() {
+            @Override
+            public void dispatch(final Runnable task) {
+                if (!isEnabled()) {
+                    return;
+                }
+                try {
+                    getServer().getScheduler().runTask(HorizonClockInPlugin.this, task);
+                } catch (Throwable schedulerUnavailable) {
+                    // 停服过程不再投递菜单回调。
+                }
+            }
+        });
+        try {
+            sortGuard = new InventorySortGuard(this);
+            sortGuard.scheduleRewrap();
+        } catch (Throwable t) {
+            getLogger().log(Level.WARNING, "初始化只读菜单整理保护失败，菜单仍可使用", t);
+            sortGuard = null;
+        }
+        if (groupService != null && settings.groupEnabled) {
+            OnlinePresenceService presence = new OnlinePresenceService(groupService, getLogger());
+            onlinePresenceService = presence;
+            presence.start(onlinePlayerIds());
+        }
         try {
             welcomeRelay = new WelcomeRelay(this);
             welcomeRelay.register();
@@ -63,6 +94,7 @@ public final class HorizonClockInPlugin extends JavaPlugin {
             return thread;
         });
         getServer().getPluginManager().registerEvents(new JoinListener(this), this);
+        getServer().getPluginManager().registerEvents(new StatsGuiListener(), this);
         PluginCommand command = getCommand("horizonclockin");
         if (command != null) {
             command.setExecutor(new AdminCommand(this));
@@ -75,6 +107,31 @@ public final class HorizonClockInPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        // 先停止统计回调，再结束心跳和进服线程，最后关闭存储；任何顺序都不得写回打卡数据。
+        StatsQueryService queries = statsQueryService;
+        if (queries != null) {
+            try {
+                queries.close();
+            } catch (Throwable t) {
+                getLogger().log(Level.WARNING, "关闭统计查询服务时出错", t);
+            }
+        }
+        OnlinePresenceService presence = onlinePresenceService;
+        if (presence != null) {
+            try {
+                presence.shutdown();
+            } catch (Throwable t) {
+                getLogger().log(Level.WARNING, "关闭在线人数心跳时出错", t);
+            }
+        }
+        InventorySortGuard guard = sortGuard;
+        if (guard != null) {
+            try {
+                guard.shutdown();
+            } catch (Throwable t) {
+                getLogger().log(Level.WARNING, "注销只读菜单整理保护时出错", t);
+            }
+        }
         WelcomeRelay relay = welcomeRelay;
         if (relay != null) {
             try {
@@ -124,6 +181,57 @@ public final class HorizonClockInPlugin extends JavaPlugin {
         return welcomeAnnouncer;
     }
 
+    public StatsQueryService getStatsQueryService() {
+        return statsQueryService;
+    }
+
+    InventorySortGuard getSortGuard() {
+        return sortGuard;
+    }
+
+    /** 玩家命令入口：每次打开都读取最新 stats.enabled；异步读取由 StatsMenu 完成。 */
+    public void openStatsMenu(Player player) {
+        if (player == null || !player.isOnline()) {
+            return;
+        }
+        ClockSettings current = settings;
+        if (current == null || !current.statsEnabled) {
+            player.sendMessage(StatsText.color("&c打卡统计功能已关闭。"));
+            return;
+        }
+        new StatsMenu(this, player).open();
+    }
+
+    /** 上线或退出后下一 tick 按服务器当时真实名单刷新本服心跳；多个事件自动合并。 */
+    public void onlineRosterChanged() {
+        final OnlinePresenceService presence = onlinePresenceService;
+        if (presence == null || !isEnabled()) {
+            return;
+        }
+        try {
+            getServer().getScheduler().runTask(this, new Runnable() {
+                @Override
+                public void run() {
+                    if (isEnabled()) {
+                        presence.updateLocalRoster(onlinePlayerIds());
+                    }
+                }
+            });
+        } catch (Throwable disabled) {
+        }
+    }
+
+    /** 主线程读取当前完整在线 UUID 名单；用于心跳与跨服切换去重。 */
+    private Set<UUID> onlinePlayerIds() {
+        Set<UUID> ids = new HashSet<UUID>();
+        for (Player online : getServer().getOnlinePlayers()) {
+            if (online != null && online.getUniqueId() != null) {
+                ids.add(online.getUniqueId());
+            }
+        }
+        return ids;
+    }
+
     /**
      * 只重新读取配置与文案；已有统计和群组连接保持不变。
      */
@@ -138,10 +246,13 @@ public final class HorizonClockInPlugin extends JavaPlugin {
     public void handleJoin(final UUID uuid, final String playerName, final Player player) {
         final ClockSettings current = settings;
         final boolean playedBefore = detectPlayedBefore(player, playerName);
+        // 进入事件在玩家已加入在线列表后触发；这是卡片生成口径的一次本地快照。
+        final int localOnline = getServer().getOnlinePlayers().size();
+        final Set<UUID> localIds = onlinePlayerIds();
         if (!current.groupEnabled) {
             try {
                 CheckInResult result = store.checkIn(uuid, playerName, current.today());
-                deliver(player, current, result, playedBefore);
+                deliver(player, current, result, playedBefore, OnlineCountRules.single(localOnline));
             } catch (Throwable t) {
                 logJoinFailure(playerName, t);
                 sendUnavailable(player, current);
@@ -152,6 +263,8 @@ public final class HorizonClockInPlugin extends JavaPlugin {
         if (executor == null) {
             return;
         }
+        final StatsQueryService queries = statsQueryService;
+        final CompletableFuture<Void> gate = queries == null ? null : queries.beginCheckIn(uuid);
         try {
             executor.execute(new Runnable() {
                 @Override
@@ -159,31 +272,69 @@ public final class HorizonClockInPlugin extends JavaPlugin {
                     CheckInResult result = null;
                     boolean failed = false;
                     try {
-                        CheckInResult computed = store.checkIn(uuid, playerName, current.today());
-                        result = computed;
-                    } catch (Throwable t) {
-                        failed = true;
-                        logJoinFailure(playerName, t);
-                    }
-                    final CheckInResult finalResult = result;
-                    final boolean finalFailed = failed;
-                    getServer().getScheduler().scheduleSyncDelayedTask(HorizonClockInPlugin.this, new Runnable() {
-                        @Override
-                        public void run() {
-                            if (!player.isOnline()) {
-                                return;
-                            }
-                            if (finalFailed) {
-                                sendUnavailable(player, current);
-                            } else {
-                                deliver(player, current, finalResult, playedBefore);
+                        try {
+                            result = store.checkIn(uuid, playerName, current.today());
+                        } catch (Throwable t) {
+                            failed = true;
+                            logJoinFailure(playerName, t);
+                        } finally {
+                            // 成功、失败、异常、执行器取消的所有出口都打开该玩家的统计查询闸门。
+                            if (queries != null && gate != null) {
+                                queries.finishCheckIn(uuid, gate);
                             }
                         }
-                    });
+                        final CheckInResult finalResult = result;
+                        final boolean finalFailed = failed;
+                        // 群组汇总查询可能访问共享库；在本进服线程完成，不占用主线程，也不阻塞检查网关。
+                        final OnlineCountSnapshot online = finalFailed ? OnlineCountSnapshot.unavailable() : sampleOnline(localOnline, localIds, current);
+                        if (!isEnabled()) {
+                            return;
+                        }
+                        getServer().getScheduler().scheduleSyncDelayedTask(HorizonClockInPlugin.this, new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!player.isOnline()) {
+                                    return;
+                                }
+                                if (finalFailed) {
+                                    sendUnavailable(player, current);
+                                } else {
+                                    deliver(player, current, finalResult, playedBefore, online);
+                                }
+                            }
+                        });
+                    } catch (Throwable deliverySchedulingFailure) {
+                        getLogger().log(Level.WARNING, "进服打卡已完成，但卡片投递调度失败", deliverySchedulingFailure);
+                    }
                 }
             });
         } catch (RejectedExecutionException ex) {
+            if (queries != null && gate != null) {
+                queries.finishCheckIn(uuid, gate);
+            }
             getLogger().warning("插件正在停用，已忽略玩家 " + playerName + " 的进服打卡");
+        }
+    }
+
+    /**
+     * 生成单张卡片的在线人数快照。单服只取本服；群组模式查询同组其他后端的有效租约并加本服值。
+     * 任何汇总失败都返回不可用（卡片显示 —），绝不把本服值当作全群组人数。
+     */
+    private OnlineCountSnapshot sampleOnline(int localOnline, Set<UUID> localIds, ClockSettings current) {
+        if (!current.groupEnabled) {
+            return OnlineCountRules.single(localOnline);
+        }
+        GroupService group = groupService;
+        if (group == null) {
+            return OnlineCountSnapshot.unavailable();
+        }
+        try {
+            // 远端按成员 UUID 去重并剔除本服在线者：玩家刚由另一后端转来、旧租约行尚未清除时不会多算一人。
+            long remote = group.remoteUniquePlayerCount(OnlinePresenceService.LEASE_TTL_MS, localIds);
+            return OnlineCountRules.group(localOnline, remote);
+        } catch (Throwable t) {
+            getLogger().warning("读取群组在线人数汇总失败，本张打卡卡片的在线人数显示为不可用: " + t.getMessage());
+            return OnlineCountSnapshot.unavailable();
         }
     }
 
@@ -200,12 +351,13 @@ public final class HorizonClockInPlugin extends JavaPlugin {
         }
     }
 
-    private void deliver(final Player player, final ClockSettings current, CheckInResult result, boolean playedBefore) {
+    private void deliver(final Player player, final ClockSettings current, CheckInResult result, boolean playedBefore, OnlineCountSnapshot online) {
         ZonedDateTime now = ZonedDateTime.now(current.zone);
         String time = now.format(current.timeFormatter);
         String date = now.format(current.dateFormatter);
         List<String> template = result.firstToday ? current.firstJoinCard : current.alreadyCheckedCard;
-        for (String line : Text.renderCard(template, player.getName(), result, time, date)) {
+        String onlineText = online == null ? OnlineCountSnapshot.unavailable().getDisplayText() : online.getDisplayText();
+        for (String line : Text.renderCard(template, player.getName(), result, time, date, onlineText)) {
             player.sendMessage(line);
         }
         if (!WelcomeAnnouncer.shouldAnnounce(current, result, playedBefore)) {

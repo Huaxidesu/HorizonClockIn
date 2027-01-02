@@ -6,10 +6,13 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -19,7 +22,7 @@ import org.bukkit.configuration.file.YamlConfiguration;
 /**
  * 单服模式的本地 data.yml 存储。所有读写都在本实例内同步完成。
  */
-public final class LocalStore implements CheckInStore {
+public final class LocalStore implements CheckInStore, StatsStore {
     private final File dataFile;
     private final int historyDays;
     private final Logger logger;
@@ -103,6 +106,76 @@ public final class LocalStore implements CheckInStore {
     public synchronized int todayCount(String day) {
         DayState state = days.get(day);
         return state == null ? 0 : state.count;
+    }
+
+    /**
+     * 在现有 synchronized 监视器内复制统计模型并立即释放锁；不写 YAML、不调用 save 或 prune。
+     */
+    @Override
+    public synchronized StatsSnapshot snapshot(UUID uuid, String fallbackName, String today) throws Exception {
+        String id = uuid.toString();
+        PlayerState mine = players.get(id);
+        String displayName = fallbackName == null ? "" : fallbackName;
+        if (mine != null && mine.name != null && !mine.name.isEmpty()) {
+            displayName = mine.name;
+        }
+        StatsSnapshot.Self self;
+        if (mine == null) {
+            self = new StatsSnapshot.Self(id, displayName, 0, 0, null, 0, 0, false);
+        } else {
+            self = new StatsSnapshot.Self(id, displayName, mine.total, mine.streak, mine.lastDay, mine.lastOrdinal,
+                    StatsRules.effectiveStreak(mine.streak, mine.lastDay, today), today.equals(mine.lastDay));
+        }
+        List<StatsSnapshot.RankEntry> candidates = new ArrayList<StatsSnapshot.RankEntry>();
+        for (Map.Entry<String, PlayerState> entry : players.entrySet()) {
+            PlayerState state = entry.getValue();
+            if (state == null) {
+                continue;
+            }
+            candidates.add(new StatsSnapshot.RankEntry(entry.getKey(), state.name, state.total,
+                    StatsRules.effectiveStreak(state.streak, state.lastDay, today), state.lastDay));
+        }
+        List<StatsSnapshot.RankEntry> totalTop = StatsRules.rankTotal(candidates, StatsRules.BOARD_LIMIT);
+        List<StatsSnapshot.RankEntry> streakTop = StatsRules.rankStreak(candidates, StatsRules.BOARD_LIMIT);
+        int window = StatsRules.clampHistoryDays(historyDays);
+        List<String> dates = StatsRules.recentDates(today, window);
+        List<StatsSnapshot.DailyCounts> history = new ArrayList<StatsSnapshot.DailyCounts>();
+        for (String date : dates) {
+            DayState state = days.get(date);
+            int count = state == null ? 0 : state.count;
+            Map<String, Integer> byServer = new LinkedHashMap<String, Integer>();
+            byServer.put("本服", count);
+            history.add(new StatsSnapshot.DailyCounts(date, byServer, count));
+        }
+        List<String> servers = Collections.singletonList("本服");
+        // 活跃人数只读内存打卡明细，不写回文件、不补造记录；每日为今日打卡的不同玩家，月度为本自然月并集。
+        DayState todayState = days.get(today);
+        int dailyActive = todayState == null ? 0 : Math.max(0, todayState.order.size());
+        String month = today.length() >= 7 ? today.substring(0, 7) : today;
+        HashSet<String> monthlyPlayers = new HashSet<String>();
+        for (Map.Entry<String, DayState> entry : days.entrySet()) {
+            String date = entry.getKey();
+            DayState state = entry.getValue();
+            if (state != null && date != null && date.length() >= 7 && date.startsWith(month + "-")) {
+                monthlyPlayers.addAll(state.order.keySet());
+            }
+        }
+        int monthlyActive = monthlyPlayers.size();
+        Map<String, Integer> dailyByServer = new LinkedHashMap<String, Integer>();
+        dailyByServer.put("本服", Integer.valueOf(dailyActive));
+        Map<String, Integer> monthlyByServer = new LinkedHashMap<String, Integer>();
+        monthlyByServer.put("本服", Integer.valueOf(monthlyActive));
+        StatsSnapshot.Activity activity = new StatsSnapshot.Activity(today, dailyByServer, dailyActive, monthlyByServer, monthlyActive,
+                StatsRules.monthRetentionComplete(historyDays, today));
+        TreeSet<String> checkedDates = new TreeSet<String>();
+        for (Map.Entry<String, DayState> entry : days.entrySet()) {
+            if (entry.getValue() != null && entry.getValue().order.containsKey(id)) {
+                checkedDates.add(entry.getKey());
+            }
+        }
+        StatsSnapshot.CheckInCalendar calendar = new StatsSnapshot.CheckInCalendar(today, checkedDates,
+                StatsRules.earliestCompleteMonth(today, historyDays));
+        return new StatsSnapshot(false, today, window, System.currentTimeMillis(), servers, self, history, totalTop, streakTop, activity, calendar);
     }
 
     @Override

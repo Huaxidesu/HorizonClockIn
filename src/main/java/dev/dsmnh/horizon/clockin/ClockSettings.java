@@ -3,8 +3,12 @@ package dev.dsmnh.horizon.clockin;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 
 /**
@@ -15,6 +19,32 @@ public final class ClockSettings {
     private static final String[] BUILT_IN_WELCOME = {
         "&8[&6&l深空矩阵·新视野&8] &6&l入职通知",
         "&e欢迎 &b&l{PLAYER} &e入职&6&l深空矩阵&e，&f你准备好寻找&6戴&c墨&9镜&5的&e大&a头&f隐藏的&b真&c相&f了吗？"
+    };
+    static final String ONLINE_CARD_LINE = "&a当前在线员工: &e{ONLINE} &a人";
+    /** 1.1.0 发布时的两套内置卡片，仅用于识别未自定义的旧配置并在内存中升级。 */
+    private static final String[] LEGACY_FIRST_JOIN_110 = {
+        "&8[&6&l深空矩阵·新视野&8]",
+        "&4G&cT&6N&eE&aW&2H&bO&3R&9I&dZ&5O&fN&4S &f29x",
+        "&7----------------------------",
+        "&f员工 &b{PLAYER} &f上班打卡成功!",
+        "&a你是今天第 &e{ORDINAL} &a位打卡的员工",
+        "&a今日打卡人数: &e{TODAY_COUNT} &a人",
+        "&a连续打卡: &e{STREAK} &a天 &7| &a累计打卡: &e{TOTAL} &a天",
+        "&6当前时间: &e{TIME} &7| &e{DATE}",
+        "&7----------------------------",
+        "&f准备好寻找&6戴&c墨&9镜&5的&e大&a头&f隐藏的&b真&c相&f了吗？"
+    };
+    private static final String[] LEGACY_ALREADY_CHECKED_110 = {
+        "&8[&6&l深空矩阵·新视野&8]",
+        "&4G&cT&6N&eE&aW&2H&bO&3R&9I&dZ&5O&fN&4S &f29x",
+        "&7----------------------------",
+        "&f员工 &b{PLAYER} &f今日已打卡!",
+        "&a你是今天第 &e{ORDINAL} &a位打卡的员工",
+        "&a今日打卡人数: &e{TODAY_COUNT} &a人",
+        "&a连续打卡: &e{STREAK} &a天 &7| &a累计打卡: &e{TOTAL} &a天",
+        "&6当前时间: &e{TIME} &7| &e{DATE}",
+        "&7----------------------------",
+        "&f准备好寻找&6戴&c墨&9镜&5的&e大&a头&f隐藏的&b真&c相&f了吗？"
     };
 
     public final String timezone;
@@ -27,6 +57,9 @@ public final class ClockSettings {
     public final String unavailableMessage;
     public final boolean welcomeEnabled;
     public final List<String> welcomeLines;
+    public final boolean statsEnabled;
+    /** 管理员配置的显示名（含 & 色码），保持 YAML 书写顺序；键为原始 server-id。 */
+    public final Map<String, String> serverLabels;
 
     public final boolean groupEnabled;
     public final String groupId;
@@ -53,8 +86,8 @@ public final class ClockSettings {
         this.dateFormatter = formatter(text(file, defaults, "date-format", "yyyy-MM-dd"), "yyyy-MM-dd");
         this.historyDays = Math.max(1, integer(file, defaults, "history-days", 60));
 
-        this.firstJoinCard = lines(file, defaults, "card.first-join");
-        this.alreadyCheckedCard = lines(file, defaults, "card.already-checked");
+        this.firstJoinCard = upgradeDefaultCard(lines(file, defaults, "card.first-join"), LEGACY_FIRST_JOIN_110);
+        this.alreadyCheckedCard = upgradeDefaultCard(lines(file, defaults, "card.already-checked"), LEGACY_ALREADY_CHECKED_110);
         this.unavailableMessage = text(file, defaults, "messages.unavailable", "&c打卡服务暂不可用，本次未计入，请稍后重新进服。");
         this.welcomeEnabled = bool(file, defaults, "welcome.enabled", true);
         String welcomePath = "welcome.announce-lines";
@@ -63,6 +96,9 @@ public final class ClockSettings {
         } else {
             this.welcomeLines = Collections.unmodifiableList(new ArrayList<String>(java.util.Arrays.asList(BUILT_IN_WELCOME)));
         }
+
+        this.statsEnabled = bool(file, defaults, "stats.enabled", true);
+        this.serverLabels = readServerLabels(file, defaults);
 
         this.groupEnabled = bool(file, defaults, "group.enabled", false);
         this.groupId = text(file, defaults, "group.group-id", "main").trim();
@@ -102,6 +138,94 @@ public final class ClockSettings {
                 && password.equals(other.password)
                 && tablePrefix.equals(other.tablePrefix)
                 && poolSize == other.poolSize;
+    }
+
+    private static List<String> upgradeDefaultCard(List<String> loaded, String[] legacy) {
+        if (!loaded.equals(Arrays.asList(legacy))) {
+            return loaded;
+        }
+        List<String> upgraded = new ArrayList<String>(loaded);
+        upgraded.add(6, ONLINE_CARD_LINE);
+        return Collections.unmodifiableList(upgraded);
+    }
+
+    private static Map<String, String> readServerLabels(FileConfiguration file, FileConfiguration defaults) {
+        ConfigurationSection section = null;
+        if (file != null && file.contains("stats.server-labels")) {
+            section = file.getConfigurationSection("stats.server-labels");
+        } else if (defaults != null && defaults.contains("stats.server-labels")) {
+            section = defaults.getConfigurationSection("stats.server-labels");
+        }
+        if (section == null) {
+            return Collections.emptyMap();
+        }
+        Map<String, String> labels = new LinkedHashMap<String, String>();
+        for (String rawKey : section.getKeys(false)) {
+            if (rawKey == null) {
+                continue;
+            }
+            String key = rawKey.trim();
+            if (key.isEmpty()) {
+                continue;
+            }
+            String fallback = safePlain(key, 32);
+            if (fallback.isEmpty()) {
+                continue;
+            }
+            labels.put(key, sanitizeLabel(section.getString(rawKey), fallback));
+        }
+        return Collections.unmodifiableMap(labels);
+    }
+
+    private static String sanitizeLabel(String raw, String fallback) {
+        if (raw == null) {
+            return fallback;
+        }
+        StringBuilder out = new StringBuilder();
+        int visible = 0;
+        boolean hasVisibleText = false;
+        int i = 0;
+        while (i < raw.length()) {
+            char c = raw.charAt(i);
+            if ((c == '&' || c == '\u00a7') && i + 1 < raw.length() && "0123456789abcdefklmnorABCDEFKLMNOR".indexOf(raw.charAt(i + 1)) >= 0) {
+                out.append(c).append(raw.charAt(i + 1));
+                i += 2;
+                continue;
+            }
+            if (c == '\r' || c == '\n' || c == '\t') {
+                c = ' ';
+            } else if (c < 0x20 || c == 0x7F) {
+                i++;
+                continue;
+            }
+            if (visible >= 32) {
+                break;
+            }
+            out.append(c);
+            visible++;
+            if (!Character.isWhitespace(c)) {
+                hasVisibleText = true;
+            }
+            i++;
+        }
+        String result = out.toString().trim();
+        return !hasVisibleText || result.isEmpty() ? fallback : result;
+    }
+
+    private static String safePlain(String raw, int maxVisible) {
+        if (raw == null) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < raw.length() && out.length() < maxVisible; i++) {
+            char c = raw.charAt(i);
+            if (c == '\u00a7' || c == '&') {
+                out.append('?');
+            } else if (c >= 0x20 && c != 0x7F) {
+                out.append(c);
+            }
+        }
+        return out.toString().trim();
     }
 
     private static String sanitizeIdentifier(String raw) {

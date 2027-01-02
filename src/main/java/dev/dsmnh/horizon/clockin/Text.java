@@ -23,6 +23,16 @@ public final class Text {
 
     public static List<String> renderCard(List<String> template, String playerName, CheckInResult result,
                                           String time, String date) {
+        return renderCard(template, playerName, result, time, date, "—");
+    }
+
+    /**
+     * 渲染打卡卡片。onlineText 是已经由在线规则生成的普通文本（十进制人数或全角破折号），
+     * 先翻译模板颜色再替换占位符，避免把玩家名或在线文本当成格式代码。
+     */
+    public static List<String> renderCard(List<String> template, String playerName, CheckInResult result,
+                                          String time, String date, String onlineText) {
+        String online = onlineText == null || onlineText.isEmpty() ? "—" : onlineText;
         List<String> lines = new ArrayList<String>();
         for (String line : template) {
             String rendered = colorize(line)
@@ -31,6 +41,7 @@ public final class Text {
                     .replace("{TODAY_COUNT}", String.valueOf(result.todayCount))
                     .replace("{STREAK}", String.valueOf(result.streak))
                     .replace("{TOTAL}", String.valueOf(result.total))
+                    .replace("{ONLINE}", online)
                     .replace("{TIME}", time == null ? "" : time)
                     .replace("{DATE}", date == null ? "" : date);
             lines.add(rendered);

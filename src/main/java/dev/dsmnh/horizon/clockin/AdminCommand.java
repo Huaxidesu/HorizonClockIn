@@ -7,7 +7,7 @@ import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 
 /**
- * /horizonclockin status|reload
+ * 统一入口 /horizonclockin：无参数玩家打开只读统计菜单，status / reload 仍需管理员权限。
  */
 public final class AdminCommand implements CommandExecutor {
     private final HorizonClockInPlugin plugin;
@@ -19,7 +19,17 @@ public final class AdminCommand implements CommandExecutor {
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (args.length == 0) {
-            sendHelp(sender, label);
+            if (sender instanceof org.bukkit.entity.Player) {
+                new ClockInCommand(plugin).onCommand(sender, command, label, args);
+            } else if (sender.hasPermission("horizonclockin.admin")) {
+                sendHelp(sender, label);
+            } else {
+                sender.sendMessage(Text.colorize("&c你没有权限使用管理命令。"));
+            }
+            return true;
+        }
+        if (!sender.hasPermission("horizonclockin.admin")) {
+            sender.sendMessage(Text.colorize("&c你没有权限使用管理命令。"));
             return true;
         }
         String sub = args[0].toLowerCase(Locale.ROOT);

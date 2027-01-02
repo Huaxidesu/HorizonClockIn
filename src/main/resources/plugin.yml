@@ -5,10 +5,13 @@ authors: [dsmnh]
 description: 玩家进服自动打卡与群组服共享统计
 commands:
   horizonclockin:
-    description: 查看 HorizonClockIn 状态或重载配置
-    usage: /<command> <status|reload>
-    permission: horizonclockin.admin
+    description: 打开只读打卡统计菜单；status / reload 供管理员使用
+    usage: /<command> [status|reload]
+    aliases: [hci, clockin, daka, dk, 签到, 打卡]
 permissions:
   horizonclockin.admin:
     description: 管理 HorizonClockIn
     default: op
+  horizonclockin.use:
+    description: 打开只读打卡统计菜单
+    default: true
